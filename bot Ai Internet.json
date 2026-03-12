@@ -1,0 +1,347 @@
+{
+  "name": "Telegram Bot with Memory v3",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "ваш_id",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        80
+      ],
+      "webhookId": "telegram-bot-webhook",
+      "credentials": {
+        "telegramApi": {
+          "id": "ваш_id",
+          "name": "ваш_telegram"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT role, content\nFROM conversation_history\nWHERE chat_id = {{ $json.message.chat.id }}\nORDER BY id DESC\nLIMIT 20;",
+        "options": {}
+      },
+      "id": "ваш_id",
+      "name": "Postgres — Load History",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        1504,
+        80
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ваш_id",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const triggerData = $('Telegram Trigger').first().json;\nconst userMessage = triggerData.message.text || '';\nconst lowerMsg = userMessage.toLowerCase();\n\nconst searchKeywords = [\n  'найди', 'поищи', 'найти', 'поиск', 'ищи',\n  'новости', 'погода', 'курс валют', 'цена', 'стоимость',\n  'сегодня', 'сейчас', 'актуально', 'последние',\n  'что такое', 'кто такой', 'где находится',\n  'search', 'find', 'latest', 'news', 'weather', 'price'\n];\n\nconst needSearch = searchKeywords.some(kw => lowerMsg.includes(kw)) ? 1 : 0;\nconst searchQuery = userMessage.replace(/^(найди|поищи|найти|ищи)\\s*/i, '').trim() || userMessage;\n\nreturn [{ json: { needSearch, searchQuery } }];"
+      },
+      "id": "ваш_id",
+      "name": "Code — Detect Search",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1728,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.needSearch }}",
+              "value2": 1,
+              "operation": "equal"
+            }
+          ]
+        }
+      },
+      "id": "ваш_id",
+      "name": "IF — Need Search?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1952,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "ваш_сервер",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.searchQuery }}"
+            },
+            {
+              "name": "format",
+              "value": "json"
+            },
+            {
+              "name": "engines",
+              "value": "google,duckduckgo"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false
+            }
+          }
+        }
+      },
+      "id": "ваш_id",
+      "name": "HTTP Request — SearXNG",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2176,
+        -60
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const triggerData = $('Telegram Trigger').first().json;\nconst userMessage = triggerData.message.text;\nconst firstName = triggerData.message.from.first_name || 'User';\nconst chatId = triggerData.message.chat.id;\n\n// Получаем историю (из Postgres пришла в обратном порядке — разворачиваем)\nconst historyMessages = $('Postgres — Load History').all()\n  .map(i => ({ role: i.json.role, content: i.json.content }))\n  .reverse();\n\n// Пробуем получить результаты поиска (если поиск не выполнялся — try/catch)\nlet searchContext = '';\ntry {\n  const searxData = $('HTTP Request — SearXNG').first().json;\n  if (searxData.results && searxData.results.length > 0) {\n    const results = searxData.results.slice(0, 3);\n    searchContext = '\\n\\nАктуальная информация из интернета:\\n' +\n      results.map((r, i) =>\n        `${i + 1}. ${r.title}\\n${r.content || ''}\\nИсточник: ${r.url}`\n      ).join('\\n\\n');\n  }\n} catch (e) {\n  // Поиск не выполнялся или вернул ошибку — продолжаем без него\n}\n\nconst today = new Date().toISOString().split('T')[0];\nlet systemPrompt;\nif (searchContext) {\n  systemPrompt = `Ты умный помощник. Отвечай на языке пользователя. Имя пользователя: ${firstName}. Сегодня ${today}.\\n\\nТЕБЕ ПРЕДОСТАВЛЕНЫ АКТУАЛЬНЫЕ РЕЗУЛЬТАТЫ ПОИСКА ИЗ ИНТЕРНЕТА (получены только что). Используй их как основу ответа. НЕ ПИШИ что у тебя нет доступа в интернет — данные уже получены и показаны ниже. Обязательно укажи источники.\\n\\nФОРМАТИРОВАНИЕ: пиши обычным текстом без Markdown. Не используй **, ##, *, _ и другие символы форматирования. Только обычные буквы, цифры, знаки препинания.`;\n} else {\n  systemPrompt = `Ты умный помощник. Отвечай на языке пользователя. Помни весь контекст разговора. Имя пользователя: ${firstName}. Дата: ${today}.\\n\\nФОРМАТИРОВАНИЕ: пиши обычным текстом без Markdown. Не используй **, ##, *, _ и другие символы форматирования.`;\n}\n\nconst messages = [\n  { role: 'system', content: systemPrompt + searchContext },\n  ...historyMessages,\n  { role: 'user', content: userMessage }\n];\n\nreturn [{ json: { messages, userMessage, chatId } }];"
+      },
+      "id": "ваш_id",
+      "name": "Code — Build Messages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://bothub.chat/api/v2/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer Ващ_APIKey
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-haiku-4.5\",\n  \"messages\": {{ JSON.stringify($json.messages) }},\n  \"max_tokens\": 1000,\n  \"temperature\": 0.7\n}",
+        "options": {}
+      },
+      "id": "ваш_id",
+      "name": "HTTP Request — BotHub API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2624,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://ваш_id.supabase.co/rest/v1/conversation_history",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "ваш_APIKey"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer ваш_APIKey"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "=[\n  {\n    \"chat_id\": {{ $('Code — Build Messages').first().json.chatId }},\n    \"role\": \"user\",\n    \"content\": {{ JSON.stringify($('Code — Build Messages').first().json.userMessage) }}\n  },\n  {\n    \"chat_id\": {{ $('Code — Build Messages').first().json.chatId }},\n    \"role\": \"assistant\",\n    \"content\": {{ JSON.stringify($('HTTP Request — BotHub API').first().json.choices[0].message.content) }}\n  }\n]",
+        "options": {}
+      },
+      "id": "ваш_id",
+      "name": "HTTP Request — Save to Supabase",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2848,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').first().json.message.chat.id }}",
+        "text": "={{ ($('HTTP Request \u2014 BotHub API').first().json.choices[0].message.content || '').replace(/\\*\\*/g, '').replace(/\\*/g, '').replace(/_/g, '').replace(/#{1,6} /g, '').replace(/`/g, '').slice(0, 4000) }}",
+        "additionalFields": {}
+      },
+      "id": "ваш_id",
+      "name": "Telegram — Send Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        3072,
+        80
+      ],
+      "webhookId": "ваш_id",
+      "credentials": {
+        "telegramApi": {
+          "id": "ваш_id",
+          "name": "ваш_telegram"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Postgres — Load History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres — Load History": {
+      "main": [
+        [
+          {
+            "node": "Code — Detect Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code — Detect Search": {
+      "main": [
+        [
+          {
+            "node": "IF — Need Search?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF — Need Search?": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request — SearXNG",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code — Build Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request — SearXNG": {
+      "main": [
+        [
+          {
+            "node": "Code — Build Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code — Build Messages": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request — BotHub API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request — BotHub API": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request — Save to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request — Save to Supabase": {
+      "main": [
+        [
+          {
+            "node": "Telegram — Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "ваш_id",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "ваш_id"
+  },
+  "tags": []
+}
